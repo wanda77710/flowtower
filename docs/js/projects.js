@@ -1,7 +1,7 @@
 import { api, fmtT, esc } from './api.js';
 
 let TAB = 'proj';
-const LP = { days: 180, owner: 'all', scope: 'all' };
+const LP = { days: 180, owner: 'all', scope: 'all', who: null };
 const PST = { draft: ['草稿', ''], active: ['進行中', 't'], at_risk: ['有風險', 'r'], done: ['已完成', 'g'], bau: ['轉常態', 'b'] };
 const TST = { todo: '待辦', doing: '進行中', review: '待審核', done: '完成', overdue: '逾期' };
 const COLS = ['todo', 'doing', 'review', 'done'];
@@ -198,7 +198,7 @@ export async function render(ui) {
     const pn = Object.fromEntries(D.projects.map(p => [p.id, p.name]));
     const st = r.why.length ? ['過度集中', 'r'] : r.low ? ['可分擔', 'b'] : ['正常', 'g'];
     const tot = r.tOpen.length || 1;
-    return `<div class="card pickcard" data-who="${esc(r.n)}" style="cursor:pointer;${r.why.length ? 'border-color:var(--r)' : ''}">
+    return `<div class="card" style="${r.why.length ? 'border-color:var(--r)' : ''}">
       <div class="row"><b style="font-size:16px">${esc(r.n)}</b><span style="margin-left:auto">${badge(st)}</span></div>
       ${r.why.length ? `<div style="font-size:11px;color:var(--r)">超過門檻：${esc(r.why.join('、'))}</div>` : ''}
       <div class="grid" style="grid-template-columns:1fr 1fr;gap:8px;margin:8px 0">
@@ -230,13 +230,38 @@ export async function render(ui) {
     const mx = Math.max(1, ...data.flatMap(x => weeks.map(w => x.c[w])));
     const td = (n, red) => `<td class="mono" style="text-align:center;${n ? (red ? 'background:#fde4e4;color:#b42328;font-weight:700' : `background:rgba(22,163,148,${0.12 + 0.75 * n / mx});${n / mx > 0.55 ? 'color:#fff;' : ''}font-weight:700`) : 'color:#c4c9d2'}">${n || '·'}</td>`;
     return `<div class="card" style="padding:0;overflow:auto"><table class="t"><tr><th>同仁</th><th style="text-align:center;color:var(--r)">已逾期</th>${weeks.map((w, i) => `<th style="text-align:center">${i === 0 ? '本週' : w.slice(5).replace('-', '/') + ' 週'}</th>`).join('')}<th style="text-align:center">8 週後</th><th style="text-align:center">合計</th></tr>
-      ${data.map(({ r, c }) => `<tr class="click" data-who="${esc(r.n)}"><td><b>${esc(r.n)}</b>${r.why.length ? ' <span class="badge r">集中</span>' : ''}</td>${td(c.over, true)}${weeks.map(w => td(c[w])).join('')}${td(c.later)}<td class="mono" style="text-align:center"><b>${r.tOpen.length}</b></td></tr>`).join('')}
+      ${data.map(({ r, c }) => `<tr class="click" data-pick="${esc(r.n)}"><td><b>${esc(r.n)}</b>${r.why.length ? ' <span class="badge r">集中</span>' : ''}</td>${td(c.over, true)}${weeks.map(w => td(c[w])).join('')}${td(c.later)}<td class="mono" style="text-align:center"><b>${r.tOpen.length}</b></td></tr>`).join('')}
       <tr><td class="mut">全組</td>${td(data.reduce((a, x) => a + x.c.over, 0), true)}${weeks.map(w => `<td class="mono mut" style="text-align:center">${data.reduce((a, x) => a + x.c[w], 0)}</td>`).join('')}<td class="mono mut" style="text-align:center">${data.reduce((a, x) => a + x.c.later, 0)}</td><td></td></tr></table></div>`;
   }
 
+
+  function miniBar(r) {
+    const b = Object.fromEntries(BK.map(([k]) => [k, 0])); r.tOpen.forEach(t => { b[bucket(t)]++; });
+    return BK.map(([k, t, c]) => b[k] ? `<div title="${t} ${b[k]} 個" style="flex:${b[k]};background:${c}"></div>` : '').join('');
+  }
+  function peopleList(rows, C) {
+    const mx = Math.max(C.max_tasks, ...rows.map(r => r.tOpen.length));
+    return rows.map(r => `<button class="plist${LP.who === r.n ? ' on' : ''}" data-pick="${esc(r.n)}">
+      <div class="row" style="gap:6px"><b>${esc(r.n)}</b><span style="margin-left:auto">${badge(r.why.length ? ['集中', 'r'] : r.low ? ['可分擔', 'b'] : ['正常', 'g'])}</span></div>
+      <div class="row" style="gap:8px;margin-top:4px"><div style="flex:1;position:relative;height:8px;background:#eef0f4;border-radius:4px;overflow:hidden"><div style="display:flex;height:100%;width:${r.tOpen.length / mx * 100}%">${miniBar(r)}</div></div>
+        <span class="mono" style="font-size:12px;min-width:74px;text-align:right">${r.pOpen.length} 案・${r.tOpen.length} 項</span></div></button>`).join('');
+  }
+  function focusPanel(r, C) {
+    const ts = p => D.tasks.filter(t => t.project_id === p.id);
+    const projs = [...r.pOpen].sort((a, b) => String(a.due_date).localeCompare(String(b.due_date)));
+    const others = [...new Set(r.tOpen.map(t => t.project_id))].filter(id => !r.pOpen.some(p => p.id === id)).length;
+    return `${personCard(r, C)}
+      <div class="sec" style="margin-top:14px">${esc(r.n)} 負責的進行中專案（${projs.length}）${others ? `<span class="mut">・另參與 ${others} 個別人的專案</span>` : ''}</div>
+      <table class="t">${projs.map(p => { const x = ts(p), dn = x.filter(t => t.status === 'done').length, ov = x.filter(isOver).length, late = p.due_date && p.due_date < today();
+        return `<tr class="click" data-p="${p.id}"><td style="white-space:normal"><b>${esc(p.name)}</b></td><td class="mono" style="${late ? 'color:var(--r)' : ''}">${p.due_date ? p.due_date.slice(5) : '—'}</td>
+          <td style="width:120px"><div style="height:6px;background:#eef0f4;border-radius:3px"><div style="height:100%;width:${x.length ? dn / x.length * 100 : 0}%;background:var(--teal);border-radius:3px"></div></div><span class="mut" style="font-size:11px">${dn}/${x.length} 任務</span></td>
+          <td>${ov ? `<span class="badge r">逾期 ${ov}</span>` : late ? '<span class="badge r">已過期限</span>' : ''}</td></tr>`; }).join('') || '<tr><td class="mut">目前沒有負責進行中的專案</td></tr>'}</table>
+      <div style="text-align:right;margin-top:8px"><button class="btn" data-who="${esc(r.n)}">看完整明細與考核紀錄 →</button></div>`;
+  }
   function loadPane(pane) {
     const { rows, C, avgOpen, from } = people();
     const { P: SP, T: ST } = scoped();
+    if (!rows.some(r => r.n === LP.who)) LP.who = rows[0]?.n || null;
     const maxOpen = Math.max(C.max_tasks + 2, ...rows.map(r => r.tOpen.length));
     const over = rows.filter(r => r.why.length);
     const allPD = rows.flatMap(r => r.pDone), allPL = rows.flatMap(r => r.pLate), allTD = rows.flatMap(r => r.tDone), allTL = rows.flatMap(r => r.tLate);
@@ -267,10 +292,12 @@ export async function render(ui) {
         <div class="kpi"><span>人均未完成任務</span><b>${Math.round(avgOpen * 10) / 10}</b><span>上限 ${C.max_tasks}</span></div>
       </div>
 
-      <div class="card" style="font-size:12px;background:#f6f7f9;margin-bottom:4px"><b>過度集中怎麼判斷</b>：以下任一成立就標紅 —
-        ① 同時負責進行中專案 &gt; ${C.max_projects} 個　② 未完成任務 &gt; ${C.max_tasks} 個　③ 未完成任務佔全組 &gt; ${C.max_share}%。<b>可分擔</b>：沒有逾期、且未完成任務不到人均（${Math.round(avgOpen * 10) / 10}）一半。<b>延遲</b>：完成日晚於到期日${C.grace_days ? ' ' + C.grace_days + ' 天以上' : ''}。<b>考核扣分</b>：期間內延遲完成的專案＋任務，加上目前逾期未完成的專案＋任務。</div>
-      <div class="sec">每位同仁一覽（點卡片看明細）</div>
-      <div class="grid" style="grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:12px">${rows.map(r => personCard(r, C)).join('')}</div>
+      <details class="card" style="font-size:12px;background:#f6f7f9;margin-bottom:4px"><summary style="cursor:pointer"><b>判斷標準</b>：過度集中＝專案 &gt; ${C.max_projects}、任務 &gt; ${C.max_tasks} 或佔全組 &gt; ${C.max_share}%（任一）｜點開看完整說明</summary><div style="margin-top:6px"><b>過度集中怎麼判斷</b>：以下任一成立就標紅 —
+        ① 同時負責進行中專案 &gt; ${C.max_projects} 個　② 未完成任務 &gt; ${C.max_tasks} 個　③ 未完成任務佔全組 &gt; ${C.max_share}%。<b>可分擔</b>：沒有逾期、且未完成任務不到人均（${Math.round(avgOpen * 10) / 10}）一半。<b>延遲</b>：完成日晚於到期日${C.grace_days ? ' ' + C.grace_days + ' 天以上' : ''}。<b>考核扣分</b>：期間內延遲完成的專案＋任務，加上目前逾期未完成的專案＋任務。</div></details>
+      <div class="sec">同仁一覽（左邊選人，右邊看他的負荷、到期與表現）</div>
+      <div class="pmsplit"><div class="card" style="padding:6px">${peopleList(rows, C)}
+        <div class="row" style="flex-wrap:wrap;gap:4px 8px;font-size:10px;padding:6px 8px 2px" >${BK.map(([k, t, c]) => `<span class="mut"><span style="display:inline-block;width:7px;height:7px;border-radius:2px;background:${c}"></span> ${t}</span>`).join('')}</div></div>
+        <div id="pmfocus">${focusPanel(rows.find(r => r.n === LP.who), C)}</div></div>
       <div class="sec">未來 8 週任務到期分布（每格 = 當週到期的未完成任務數，顏色越深越多）</div>
       ${weekGrid(rows)}
       <details style="margin-top:16px"><summary class="sec" style="cursor:pointer;margin:0">詳細數據表（全部欄位）</summary>
@@ -318,6 +345,7 @@ export async function render(ui) {
     pane.querySelector('#lpo').onchange = e => { LP.owner = e.target.value; loadPane(pane); };
     pane.querySelector('#lps').onclick = () => pmSettings();
     pane.onclick = e => {
+      const k = e.target.closest('[data-pick]'); if (k) { LP.who = k.dataset.pick; pane.querySelectorAll('.plist').forEach(b => b.classList.toggle('on', b.dataset.pick === LP.who)); pane.querySelector('#pmfocus').innerHTML = focusPanel(rows.find(r => r.n === LP.who), C); if (k.tagName === 'TR') pane.querySelector('.pmsplit').scrollIntoView({ block: 'start', behavior: 'smooth' }); return; }
       const w = e.target.closest('[data-who]'); if (w) return personDetail(rows.find(r => r.n === w.dataset.who), C, from);
       const p = e.target.closest('tr[data-p]'); if (p) projDetail(D.projects.find(x => x.id === p.dataset.p));
     };
