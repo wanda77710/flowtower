@@ -1,7 +1,7 @@
 import { api, fmtT, esc } from './api.js';
 
 let TAB = 'proj';
-const LP = { days: 180, owner: 'all', pst: 'open' };
+const LP = { days: 180, owner: 'all', scope: 'all' };
 const PST = { draft: ['草稿', ''], active: ['進行中', 't'], at_risk: ['有風險', 'r'], done: ['已完成', 'g'], bau: ['轉常態', 'b'] };
 const TST = { todo: '待辦', doing: '進行中', review: '待審核', done: '完成', overdue: '逾期' };
 const COLS = ['todo', 'doing', 'review', 'done'];
@@ -149,13 +149,20 @@ export async function render(ui) {
   const pctTxt = v => (v === null ? '<span class="mut">—</span>' : `${v}%`);
   const rateColor = v => (v === null ? '' : v >= 90 ? 'color:var(--g)' : v >= 75 ? 'color:var(--y)' : 'color:var(--r)');
 
+  function scoped() {
+    const P = LP.scope === 'open' ? D.projects.filter(p => p.status !== 'done') : D.projects;
+    const ids = new Set(P.map(p => p.id));
+    return { P, T: D.tasks.filter(t => ids.has(t.project_id)) };
+  }
+
   function people() {
+    const { P, T: TK } = scoped();
     const C = pmCfg(), T = today(), from = LP.days ? new Date(Date.now() - LP.days * 864e5).toISOString().slice(0, 10) : '0000';
-    const names = [...new Set([...D.projects.map(p => p.owner), ...D.tasks.map(t => t.assignee)].filter(Boolean))];
-    const openAll = D.tasks.filter(t => t.status !== 'done').length || 1;
+    const names = [...new Set([...P.map(p => p.owner), ...TK.map(t => t.assignee)].filter(Boolean))];
+    const openAll = TK.filter(t => t.status !== 'done').length || 1;
     const lateOf = (done, due) => done && due && dd(done, due) > C.grace_days;
     const rows = names.map(n => {
-      const myP = D.projects.filter(p => p.owner === n), myT = D.tasks.filter(t => t.assignee === n);
+      const myP = P.filter(p => p.owner === n), myT = TK.filter(t => t.assignee === n);
       const pOpen = myP.filter(p => ['active', 'at_risk', 'draft'].includes(p.status));
       const pOver = pOpen.filter(p => p.due_date && p.due_date < T);
       const tOpen = myT.filter(t => t.status !== 'done'), tOver = tOpen.filter(isOver);
@@ -182,23 +189,26 @@ export async function render(ui) {
 
   function loadPane(pane) {
     const { rows, C, avgOpen, from } = people();
+    const { P: SP, T: ST } = scoped();
     const maxOpen = Math.max(C.max_tasks + 2, ...rows.map(r => r.tOpen.length));
     const over = rows.filter(r => r.why.length);
     const allPD = rows.flatMap(r => r.pDone), allPL = rows.flatMap(r => r.pLate), allTD = rows.flatMap(r => r.tDone), allTL = rows.flatMap(r => r.tLate);
-    const owners = [...new Set(D.projects.map(p => p.owner).filter(Boolean))];
-    const projList = D.projects.filter(p => LP.owner === 'all' || p.owner === LP.owner)
-      .filter(p => LP.pst === 'all' || (LP.pst === 'open' ? p.status !== 'done' : p.status === 'done'))
+    const owners = [...new Set(SP.map(p => p.owner).filter(Boolean))];
+    const projList = SP.filter(p => LP.owner === 'all' || p.owner === LP.owner)
       .sort((a, b) => (a.status === 'done') - (b.status === 'done') || String(a.due_date).localeCompare(String(b.due_date)));
     // 近 6 個月趨勢（任務完成：準時 vs 延遲）
     const months = [...Array(6)].map((_, i) => { const d = new Date(); d.setDate(1); d.setMonth(d.getMonth() - 5 + i); return d.toISOString().slice(0, 7); });
-    const trend = months.map(m => { const ds = D.tasks.filter(t => t.status === 'done' && t.done_at && t.done_at.slice(0, 7) === m);
+    const trend = months.map(m => { const ds = ST.filter(t => t.status === 'done' && t.done_at && t.done_at.slice(0, 7) === m);
       const l = ds.filter(t => dd(t.done_at, t.due_date) > C.grace_days).length; return { m, n: ds.length, l }; });
     const tmax = Math.max(1, ...trend.map(x => x.n));
 
     pane.innerHTML = `
+      ${LP.scope === 'open' ? '<div class="mut" style="font-size:12px;margin:-4px 0 10px">只看未完成專案：準時率與延遲只計入這些專案裡已完成的任務；已結案專案不列入。</div>' : ''}
       ${D.pmset ? '' : '<div class="card" style="border-color:var(--y);margin-bottom:12px">門檻維護表還沒建立，先用預設值。到 Supabase 執行 <b>supabase/projects_v2.sql</b> 就會啟用（也會建立 Demo 專案）。</div>'}
       <div class="row" style="flex-wrap:wrap;gap:8px;margin-bottom:12px">
-        <span class="mut" style="font-size:12px">KPI 期間（看完成日）</span>
+        <span class="mut" style="font-size:12px">專案範圍</span>
+        <div class="seg" id="lpsc">${[['all', '全部專案'], ['open', '未完成專案']].map(([k, t]) => `<button data-k="${k}" class="${LP.scope === k ? 'on' : ''}">${t}</button>`).join('')}</div>
+        <span class="mut" style="font-size:12px;margin-left:8px">KPI 期間（看完成日）</span>
         <div class="seg" id="lpd">${[[90, '近 90 天'], [180, '近 180 天'], [0, '全部']].map(([d, t]) => `<button data-d="${d}" class="${LP.days === d ? 'on' : ''}">${t}</button>`).join('')}</div>
         <span class="mut" style="font-size:12px;margin-left:auto">過度集中：專案 &gt; ${C.max_projects}・任務 &gt; ${C.max_tasks}・佔比 &gt; ${C.max_share}%｜延遲：完成日晚於到期日 ${C.grace_days ? C.grace_days + ' 天以上' : ''}</span>
         <button class="btn" id="lps">⚙ 門檻</button>
@@ -234,7 +244,6 @@ export async function render(ui) {
       <div class="sec">專案追蹤（依專案與專案負責人）</div>
       <div class="row" style="flex-wrap:wrap;gap:8px;margin-bottom:8px">
         <select id="lpo"><option value="all">全部負責人</option>${owners.map(o => `<option ${LP.owner === o ? 'selected' : ''}>${esc(o)}</option>`).join('')}</select>
-        <div class="seg" id="lpp">${[['open', '進行中'], ['done', '已結案'], ['all', '全部']].map(([k, t]) => `<button data-k="${k}" class="${LP.pst === k ? 'on' : ''}">${t}</button>`).join('')}</div>
         <span class="mut" style="font-size:12px">${projList.length} 個專案</span>
       </div>
       <div class="card" style="padding:0;overflow:auto"><table class="t">
@@ -253,7 +262,7 @@ export async function render(ui) {
         <div class="mut" style="font-size:12px;margin-top:6px"><span style="display:inline-block;width:10px;height:10px;background:var(--teal);border-radius:2px"></span> 準時　<span style="display:inline-block;width:10px;height:10px;background:var(--r);border-radius:2px"></span> 延遲</div></div>`;
 
     pane.querySelector('#lpd').onclick = e => { const b = e.target.closest('[data-d]'); if (b) { LP.days = +b.dataset.d; loadPane(pane); } };
-    pane.querySelector('#lpp').onclick = e => { const b = e.target.closest('[data-k]'); if (b) { LP.pst = b.dataset.k; loadPane(pane); } };
+    pane.querySelector('#lpsc').onclick = e => { const b = e.target.closest('[data-k]'); if (b) { LP.scope = b.dataset.k; LP.owner = 'all'; loadPane(pane); } };
     pane.querySelector('#lpo').onchange = e => { LP.owner = e.target.value; loadPane(pane); };
     pane.querySelector('#lps').onclick = () => pmSettings();
     pane.onclick = e => {
