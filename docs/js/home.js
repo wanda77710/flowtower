@@ -1,5 +1,6 @@
 // 總覽首頁：主視覺 + 各模組入口（插圖由 Higgsfield 生成）
 const MODS = [
+  ['dashboard', 'reports.svg', '主管 Dashboard', '今天好不好、哪裡要處理、近 30 天表現'],
   ['tower', 'logo.webp', '像素控制塔', '整個平台的即時狀況一眼看完'],
   ['oms', 'oms.webp', 'OMS 訂單', '建單、釋出到倉庫、追蹤檢查點'],
   ['wms', 'wms.webp', 'WMS 倉庫', '收貨、揀貨、備貨與交車'],

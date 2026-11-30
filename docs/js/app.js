@@ -28,6 +28,7 @@ $('menuBtn').onclick = () => $('nav').classList.toggle('open');
 const V = new URL(import.meta.url).searchParams.get('v') || '1';
 const routes = {
   home: () => import('./home.js?v=' + V),
+  dashboard: () => import('./dashboard.js?v=' + V),
   oms: () => import('./oms.js?v=' + V),
   wms: () => import('./wms.js?v=' + V),
   tms: () => import('./tms.js?v=' + V),
