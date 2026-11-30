@@ -93,6 +93,7 @@ begin
   r := reset_demo();
   -- 重置會重建運輸商／車輛／司機（ID 會變），管理報表的歷史資料要跟著重產，不然報表會對不到名稱
   if to_regprocedure('public.gen_report_history(integer)') is not null then perform gen_report_history(180); end if;
+  if to_regprocedure('public.seed_pm_demo()') is not null then perform seed_pm_demo(); end if;
   return r;
 end $fn$;
 revoke execute on function reset_demo_public() from public;

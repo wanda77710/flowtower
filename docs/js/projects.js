@@ -1,6 +1,7 @@
 import { api, fmtT, esc } from './api.js';
 
 let TAB = 'proj';
+const LP = { days: 180, owner: 'all', pst: 'open' };
 const PST = { draft: ['草稿', ''], active: ['進行中', 't'], at_risk: ['有風險', 'r'], done: ['已完成', 'g'], bau: ['轉常態', 'b'] };
 const TST = { todo: '待辦', doing: '進行中', review: '待審核', done: '完成', overdue: '逾期' };
 const COLS = ['todo', 'doing', 'review', 'done'];
@@ -13,9 +14,9 @@ export async function render(ui) {
   ui.head('專案管理平台', '會議行動項目 → 任務 → 審核，主管不用再追進度');
   const a = ui.actions('<button class="btn" id="mt">📝 從會議紀錄產生任務</button><button class="btn pri" id="np">＋ 新專案</button>');
   const v = ui.view(`<div class="kpis" id="kp"></div>
-    <div class="tabs"><button data-t="proj">專案</button><button data-t="board">任務看板</button><button data-t="appr">等你核准 <span id="apn" class="badge r" style="margin-left:4px"></span></button></div><div id="pane"></div>`);
+    <div class="tabs"><button data-t="proj">專案</button><button data-t="board">任務看板</button><button data-t="load">同仁負荷與 KPI</button><button data-t="appr">等你核准 <span id="apn" class="badge r" style="margin-left:4px"></span></button></div><div id="pane"></div>`);
   v.querySelector('.tabs').onclick = e => { const t = e.target.closest('button')?.dataset.t; if (t) { TAB = t; load(); } };
-  if (new URLSearchParams(location.hash.split('?')[1] || '').get('tab') === 'appr') TAB = 'appr';
+  { const qt = new URLSearchParams(location.hash.split('?')[1] || '').get('tab'); if (['appr', 'load', 'board', 'proj'].includes(qt)) TAB = qt; }
   let D = {};
   a.querySelector('#np').onclick = () => newProject();
   a.querySelector('#mt').onclick = () => meetingNotes();
@@ -27,7 +28,8 @@ export async function render(ui) {
       api.get('tasks', 'select=*&order=due_date'),
       api.get('approvals', 'select=*&order=created_at.desc&limit=100'),
     ]);
-    D = { projects, tasks, approvals, pending: approvals.filter(x => x.status === 'pending') };
+    const pmset = await api.get('pm_settings', 'select=*&order=sort').catch(() => null);
+    D = { projects, tasks, approvals, pmset, pending: approvals.filter(x => x.status === 'pending') };
     const open = tasks.filter(t => t.status !== 'done');
     v.querySelector('#apn').textContent = D.pending.length || '';
     v.querySelector('#kp').innerHTML = `
@@ -37,7 +39,7 @@ export async function render(ui) {
       <div class="kpi"><span>本週到期</span><b style="color:var(--y)">${open.filter(t => t.due_date && t.due_date >= today() && (new Date(t.due_date) - new Date(today())) / 864e5 <= 7).length}</b></div>
       <div class="kpi"><span>⏳ 等你核准</span><b style="color:var(--y)">${D.pending.length}</b></div>`;
     const pane = v.querySelector('#pane');
-    ({ proj: projPane, board: boardPane, appr: apprPane })[TAB](pane);
+    ({ proj: projPane, board: boardPane, appr: apprPane, load: loadPane })[TAB](pane);
   }
 
   function projPane(pane) {
@@ -66,7 +68,7 @@ export async function render(ui) {
       `<select id="ps">${Object.entries(PST).map(([k, [t]]) => `<option value="${k}" ${k === p.status ? 'selected' : ''}>${t}</option>`).join('')}</select><button class="btn" id="sv">更新狀態</button><button class="btn pri" id="add">新增任務</button>`);
     d.querySelector('#add').onclick = async () => { const title = d.querySelector('#tt').value.trim(); if (!title) return ui.toast('請輸入任務名稱', true);
       await ui.guard(() => api.insert('tasks', [{ project_id: p.id, title, assignee: d.querySelector('#ta').value || null, reviewer: '組長', due_date: d.querySelector('#td').value || null, deliverable: d.querySelector('#tdl').value || null, status: 'todo', source: '手動新增' }]), '已新增任務'); await load(); projDetail(D.projects.find(x => x.id === p.id)); };
-    d.querySelector('#sv').onclick = async () => { await ui.guard(() => api.update('projects', `id=eq.${p.id}`, { status: d.querySelector('#ps').value }), '專案狀態已更新'); ui.closeDrawer(); load(); };
+    d.querySelector('#sv').onclick = async () => { const ns = d.querySelector('#ps').value; await ui.guard(() => api.update('projects', `id=eq.${p.id}`, { status: ns, completed_at: ns === 'done' ? (p.completed_at || today()) : null }), '專案狀態已更新'); ui.closeDrawer(); load(); };
   }
 
   function boardPane(pane) {
@@ -111,7 +113,7 @@ export async function render(ui) {
 
   function newProject() {
     const d = ui.drawer('新專案', '', `<div class="grid">
-      <label class="f">專案名稱<input id="n"></label><label class="f">負責單位／人<input id="o" value="運輸數據組"></label>
+      <label class="f">專案名稱<input id="n"></label><label class="f">專案負責人<input id="o" placeholder="例：林雅婷"></label>
       <label class="f">目標（可衡量）<input id="g" placeholder="例：缺車通報下降 30%"></label>
       <label class="f">預期交付物（結案時對照）<input id="dl" placeholder="例：看板＋SOP"></label>
       <div class="row"><label class="f" style="flex:1">開始<input type="date" id="s" value="${today()}"></label><label class="f" style="flex:1">期限<input type="date" id="e"></label></div></div>`,
@@ -136,6 +138,163 @@ export async function render(ui) {
       await ui.guard(() => api.insert('tasks', items.map(x => ({ ...x, project_id: d.querySelector('#p').value, reviewer: '組長', status: 'todo', source: '會議 ' + today() }))), `已建立 ${items.length} 個任務`); ui.closeDrawer(); TAB = 'board'; load(); };
   }
 
+  // ---------- 同仁負荷與 KPI（考核用：延遲完成列入考核） ----------
+  function pmCfg() {
+    const def = { max_projects: 3, max_tasks: 12, max_share: 20, grace_days: 0 };
+    (D.pmset || []).forEach(r => { def[r.key] = +r.value; });
+    return def;
+  }
+  const dd = (a, b) => Math.round((new Date(String(a).slice(0, 10)) - new Date(String(b).slice(0, 10))) / 864e5);
+  const pct = (a, b) => (b ? Math.round(a / b * 1000) / 10 : null);
+  const pctTxt = v => (v === null ? '<span class="mut">—</span>' : `${v}%`);
+  const rateColor = v => (v === null ? '' : v >= 90 ? 'color:var(--g)' : v >= 75 ? 'color:var(--y)' : 'color:var(--r)');
+
+  function people() {
+    const C = pmCfg(), T = today(), from = LP.days ? new Date(Date.now() - LP.days * 864e5).toISOString().slice(0, 10) : '0000';
+    const names = [...new Set([...D.projects.map(p => p.owner), ...D.tasks.map(t => t.assignee)].filter(Boolean))];
+    const openAll = D.tasks.filter(t => t.status !== 'done').length || 1;
+    const lateOf = (done, due) => done && due && dd(done, due) > C.grace_days;
+    const rows = names.map(n => {
+      const myP = D.projects.filter(p => p.owner === n), myT = D.tasks.filter(t => t.assignee === n);
+      const pOpen = myP.filter(p => ['active', 'at_risk', 'draft'].includes(p.status));
+      const pOver = pOpen.filter(p => p.due_date && p.due_date < T);
+      const tOpen = myT.filter(t => t.status !== 'done'), tOver = tOpen.filter(isOver);
+      const pDone = myP.filter(p => p.status === 'done' && p.completed_at && p.completed_at >= from);
+      const tDone = myT.filter(t => t.status === 'done' && t.done_at && t.done_at.slice(0, 10) >= from);
+      const pLate = pDone.filter(p => lateOf(p.completed_at, p.due_date)), tLate = tDone.filter(t => lateOf(t.done_at, t.due_date));
+      const lateDays = [...pLate.map(p => dd(p.completed_at, p.due_date)), ...tLate.map(t => dd(t.done_at, t.due_date))];
+      const share = Math.round(tOpen.length / openAll * 1000) / 10;
+      const why = [pOpen.length > C.max_projects && `專案 ${pOpen.length} 個`, tOpen.length > C.max_tasks && `任務 ${tOpen.length} 個`, share > C.max_share && `佔 ${share}%`].filter(Boolean);
+      return { n, myP, myT, pOpen, pOver, tOpen, tOver, pDone, tDone, pLate, tLate, share, why,
+        pRate: pct(pDone.length - pLate.length, pDone.length), tRate: pct(tDone.length - tLate.length, tDone.length),
+        avgLate: lateDays.length ? Math.round(lateDays.reduce((a, b) => a + b, 0) / lateDays.length * 10) / 10 : null,
+        penalty: pLate.length + tLate.length + pOver.length + tOver.length };
+    });
+    const avgOpen = rows.reduce((a, r) => a + r.tOpen.length, 0) / (rows.length || 1);
+    rows.forEach(r => { r.low = !r.why.length && !r.pOver.length && !r.tOver.length && r.tOpen.length < avgOpen * 0.5; });
+    return { rows: rows.sort((a, b) => b.tOpen.length - a.tOpen.length || b.pOpen.length - a.pOpen.length), C, avgOpen, from };
+  }
+
+  function chips(ts) {
+    const m = {}; ts.forEach(t => { const k = t.assignee || '未指派'; m[k] = (m[k] || 0) + 1; });
+    return Object.entries(m).sort((a, b) => b[1] - a[1]).map(([k, v]) => `<span class="badge" style="margin:1px">${esc(k)} ×${v}</span>`).join('');
+  }
+
+  function loadPane(pane) {
+    const { rows, C, avgOpen, from } = people();
+    const maxOpen = Math.max(C.max_tasks + 2, ...rows.map(r => r.tOpen.length));
+    const over = rows.filter(r => r.why.length);
+    const allPD = rows.flatMap(r => r.pDone), allPL = rows.flatMap(r => r.pLate), allTD = rows.flatMap(r => r.tDone), allTL = rows.flatMap(r => r.tLate);
+    const owners = [...new Set(D.projects.map(p => p.owner).filter(Boolean))];
+    const projList = D.projects.filter(p => LP.owner === 'all' || p.owner === LP.owner)
+      .filter(p => LP.pst === 'all' || (LP.pst === 'open' ? p.status !== 'done' : p.status === 'done'))
+      .sort((a, b) => (a.status === 'done') - (b.status === 'done') || String(a.due_date).localeCompare(String(b.due_date)));
+    // 近 6 個月趨勢（任務完成：準時 vs 延遲）
+    const months = [...Array(6)].map((_, i) => { const d = new Date(); d.setDate(1); d.setMonth(d.getMonth() - 5 + i); return d.toISOString().slice(0, 7); });
+    const trend = months.map(m => { const ds = D.tasks.filter(t => t.status === 'done' && t.done_at && t.done_at.slice(0, 7) === m);
+      const l = ds.filter(t => dd(t.done_at, t.due_date) > C.grace_days).length; return { m, n: ds.length, l }; });
+    const tmax = Math.max(1, ...trend.map(x => x.n));
+
+    pane.innerHTML = `
+      ${D.pmset ? '' : '<div class="card" style="border-color:var(--y);margin-bottom:12px">門檻維護表還沒建立，先用預設值。到 Supabase 執行 <b>supabase/projects_v2.sql</b> 就會啟用（也會建立 Demo 專案）。</div>'}
+      <div class="row" style="flex-wrap:wrap;gap:8px;margin-bottom:12px">
+        <span class="mut" style="font-size:12px">KPI 期間（看完成日）</span>
+        <div class="seg" id="lpd">${[[90, '近 90 天'], [180, '近 180 天'], [0, '全部']].map(([d, t]) => `<button data-d="${d}" class="${LP.days === d ? 'on' : ''}">${t}</button>`).join('')}</div>
+        <span class="mut" style="font-size:12px;margin-left:auto">過度集中：專案 &gt; ${C.max_projects}・任務 &gt; ${C.max_tasks}・佔比 &gt; ${C.max_share}%｜延遲：完成日晚於到期日 ${C.grace_days ? C.grace_days + ' 天以上' : ''}</span>
+        <button class="btn" id="lps">⚙ 門檻</button>
+      </div>
+      <div class="kpis">
+        <div class="kpi"><span>⚠ 負荷過度集中</span><b style="color:${over.length ? 'var(--r)' : 'var(--g)'}">${over.length} 人</b><span>${esc(over.map(r => r.n).join('、')) || '無'}</span></div>
+        <div class="kpi"><span>專案準時完成率</span><b style="${rateColor(pct(allPD.length - allPL.length, allPD.length))}">${pctTxt(pct(allPD.length - allPL.length, allPD.length))}</b><span>${allPD.length} 個結案・延遲 ${allPL.length}</span></div>
+        <div class="kpi"><span>任務準時完成率</span><b style="${rateColor(pct(allTD.length - allTL.length, allTD.length))}">${pctTxt(pct(allTD.length - allTL.length, allTD.length))}</b><span>${allTD.length} 個完成・延遲 ${allTL.length}</span></div>
+        <div class="kpi"><span>🔴 目前逾期未完成</span><b style="color:var(--r)">${rows.reduce((a, r) => a + r.pOver.length, 0)} 專案・${rows.reduce((a, r) => a + r.tOver.length, 0)} 任務</b><span>列入考核</span></div>
+        <div class="kpi"><span>人均未完成任務</span><b>${Math.round(avgOpen * 10) / 10}</b><span>上限 ${C.max_tasks}</span></div>
+      </div>
+
+      <div class="sec">同仁負荷與考核 KPI（點同仁看明細）</div>
+      <div class="card" style="padding:0;overflow:auto"><table class="t">
+        <tr><th>同仁</th><th>負荷判斷</th><th>負責進行中專案</th><th style="min-width:220px">未完成任務（紅＝逾期）</th><th>佔全組</th><th>專案準時率</th><th>任務準時率</th><th>平均延遲天數</th><th>考核扣分項</th></tr>
+        ${rows.map(r => `<tr class="click" data-who="${esc(r.n)}">
+          <td><b>${esc(r.n)}</b></td>
+          <td>${r.why.length ? `<span class="badge r" title="${esc(r.why.join('、'))}">過度集中</span><div class="mut" style="font-size:11px">${esc(r.why.join('、'))}</div>` : r.low ? '<span class="badge b">可分擔</span>' : '<span class="badge g">正常</span>'}</td>
+          <td>${r.pOpen.length}${r.pOver.length ? ` <span class="badge r">逾期 ${r.pOver.length}</span>` : ''}</td>
+          <td><div style="display:flex;align-items:center;gap:8px"><div style="position:relative;flex:1;height:12px;background:#eef0f4;border-radius:6px;overflow:hidden;min-width:120px">
+            <div style="position:absolute;left:0;top:0;bottom:0;width:${(r.tOpen.length - r.tOver.length) / maxOpen * 100}%;background:var(--teal)"></div>
+            <div style="position:absolute;top:0;bottom:0;left:${(r.tOpen.length - r.tOver.length) / maxOpen * 100}%;width:${r.tOver.length / maxOpen * 100}%;background:var(--r)"></div>
+            <div style="position:absolute;top:-2px;bottom:-2px;left:${C.max_tasks / maxOpen * 100}%;width:2px;background:var(--ink)" title="上限 ${C.max_tasks}"></div></div>
+            <span class="mono" style="min-width:42px;text-align:right">${r.tOpen.length}${r.tOver.length ? `<span style="color:var(--r)">/${r.tOver.length}</span>` : ''}</span></div></td>
+          <td class="mono" style="${r.share > C.max_share ? 'color:var(--r);font-weight:700' : ''}">${r.share}%</td>
+          <td class="mono" style="${rateColor(r.pRate)}">${pctTxt(r.pRate)} <span class="mut" style="font-size:11px">${r.pDone.length ? `(${r.pDone.length})` : ''}</span></td>
+          <td class="mono" style="${rateColor(r.tRate)}">${pctTxt(r.tRate)} <span class="mut" style="font-size:11px">(${r.tDone.length})</span></td>
+          <td class="mono">${r.avgLate === null ? '<span class="mut">—</span>' : r.avgLate + ' 天'}</td>
+          <td style="white-space:normal;min-width:150px">${r.penalty ? `<span class="badge r">${r.penalty}</span><div class="mut" style="font-size:11px">延遲完成 ${r.pLate.length + r.tLate.length}・逾期中 ${r.pOver.length + r.tOver.length}</div>` : '<span class="badge g">0</span>'}</td></tr>`).join('')}
+      </table></div>
+      <p class="mut" style="font-size:12px;margin-top:6px">準時率只算期間內「已完成」的專案（專案負責人）與任務（任務負責人）；括號為完成數。考核扣分項 = 期間內延遲完成的專案＋任務，加上目前已逾期還沒完成的專案＋任務。</p>
+
+      <div class="sec">專案追蹤（依專案與專案負責人）</div>
+      <div class="row" style="flex-wrap:wrap;gap:8px;margin-bottom:8px">
+        <select id="lpo"><option value="all">全部負責人</option>${owners.map(o => `<option ${LP.owner === o ? 'selected' : ''}>${esc(o)}</option>`).join('')}</select>
+        <div class="seg" id="lpp">${[['open', '進行中'], ['done', '已結案'], ['all', '全部']].map(([k, t]) => `<button data-k="${k}" class="${LP.pst === k ? 'on' : ''}">${t}</button>`).join('')}</div>
+        <span class="mut" style="font-size:12px">${projList.length} 個專案</span>
+      </div>
+      <div class="card" style="padding:0;overflow:auto"><table class="t">
+        <tr><th>專案</th><th>專案負責人</th><th>期限</th><th>狀態</th><th>任務數</th><th>完成</th><th>逾期</th><th style="min-width:260px">任務負責人（人 × 任務數）</th></tr>
+        ${projList.map(p => { const ts = D.tasks.filter(t => t.project_id === p.id), dn = ts.filter(t => t.status === 'done').length, ov = ts.filter(isOver).length;
+          const late = p.status === 'done' && p.completed_at && p.due_date ? dd(p.completed_at, p.due_date) : null, lateNow = p.status !== 'done' && p.due_date && p.due_date < today() ? dd(today(), p.due_date) : null;
+          const stb = p.status === 'done' ? (late > C.grace_days ? ['延遲 ' + late + ' 天完成', 'r'] : ['準時完成', 'g']) : lateNow ? ['已逾期 ' + lateNow + ' 天', 'r'] : (ov || p.status === 'at_risk') ? PST.at_risk : PST[p.status] || [p.status, ''];
+          return `<tr class="click" data-p="${p.id}"><td><b>${esc(p.name)}</b></td><td>${esc(p.owner || '—')}</td><td class="mono">${p.due_date || '—'}</td><td>${badge(stb)}</td>
+            <td class="mono">${ts.length}</td><td class="mono">${dn}</td><td class="mono" style="${ov ? 'color:var(--r);font-weight:700' : ''}">${ov}</td><td style="white-space:normal">${chips(ts)}</td></tr>`; }).join('') || '<tr><td class="mut">沒有符合的專案</td></tr>'}
+      </table></div>
+
+      <div class="sec">近 6 個月任務完成：準時 vs 延遲</div>
+      <div class="card">${trend.map(x => `<div class="row" style="gap:10px;margin:4px 0"><span class="mono" style="width:64px">${x.m}</span>
+        <div style="flex:1;display:flex;height:14px;border-radius:4px;overflow:hidden;background:#eef0f4"><div style="width:${(x.n - x.l) / tmax * 100}%;background:var(--teal)"></div><div style="width:${x.l / tmax * 100}%;background:var(--r)"></div></div>
+        <span class="mono" style="width:150px;font-size:12px">${x.n} 完成・延遲 ${x.l}${x.n ? `（${pct(x.n - x.l, x.n)}% 準時）` : ''}</span></div>`).join('')}
+        <div class="mut" style="font-size:12px;margin-top:6px"><span style="display:inline-block;width:10px;height:10px;background:var(--teal);border-radius:2px"></span> 準時　<span style="display:inline-block;width:10px;height:10px;background:var(--r);border-radius:2px"></span> 延遲</div></div>`;
+
+    pane.querySelector('#lpd').onclick = e => { const b = e.target.closest('[data-d]'); if (b) { LP.days = +b.dataset.d; loadPane(pane); } };
+    pane.querySelector('#lpp').onclick = e => { const b = e.target.closest('[data-k]'); if (b) { LP.pst = b.dataset.k; loadPane(pane); } };
+    pane.querySelector('#lpo').onchange = e => { LP.owner = e.target.value; loadPane(pane); };
+    pane.querySelector('#lps').onclick = () => pmSettings();
+    pane.onclick = e => {
+      const w = e.target.closest('[data-who]'); if (w) return personDetail(rows.find(r => r.n === w.dataset.who), C, from);
+      const p = e.target.closest('tr[data-p]'); if (p) projDetail(D.projects.find(x => x.id === p.dataset.p));
+    };
+  }
+
+  function personDetail(r, C, from) {
+    const pn = Object.fromEntries(D.projects.map(p => [p.id, p.name]));
+    const lateList = [...r.pLate.map(p => ({ k: '專案', t: p.name, due: p.due_date, done: p.completed_at, d: dd(p.completed_at, p.due_date) })),
+      ...r.tLate.map(t => ({ k: '任務', t: `${pn[t.project_id] || ''}｜${t.title}`, due: t.due_date, done: t.done_at.slice(0, 10), d: dd(t.done_at, t.due_date) }))].sort((a, b) => b.d - a.d);
+    const overList = [...r.pOver.map(p => ({ k: '專案', t: p.name, due: p.due_date, d: dd(today(), p.due_date) })),
+      ...r.tOver.map(t => ({ k: '任務', t: `${pn[t.project_id] || ''}｜${t.title}`, due: t.due_date, d: dd(today(), t.due_date) }))].sort((a, b) => b.d - a.d);
+    ui.drawer(r.n, r.why.length ? badge(['過度集中', 'r']) : r.low ? badge(['可分擔', 'b']) : badge(['正常', 'g']), `
+      <div class="kpis" style="grid-template-columns:repeat(3,1fr)">
+        <div class="kpi"><span>進行中專案</span><b>${r.pOpen.length}</b></div><div class="kpi"><span>未完成任務</span><b>${r.tOpen.length}</b></div><div class="kpi"><span>考核扣分項</span><b style="color:${r.penalty ? 'var(--r)' : 'var(--g)'}">${r.penalty}</b></div>
+        <div class="kpi"><span>專案準時率</span><b style="${rateColor(r.pRate)}">${pctTxt(r.pRate)}</b></div><div class="kpi"><span>任務準時率</span><b style="${rateColor(r.tRate)}">${pctTxt(r.tRate)}</b></div><div class="kpi"><span>平均延遲</span><b>${r.avgLate === null ? '—' : r.avgLate + ' 天'}</b></div></div>
+      ${r.why.length ? `<div class="card" style="border-color:var(--r);font-size:13px">⚠ 負荷過度集中：${esc(r.why.join('、'))}。${(() => { const c = people().rows.filter(x => x.n !== r.n && !x.why.length && !x.tOver.length && !x.pOver.length).sort((a, b) => a.tOpen.length - b.tOpen.length).slice(0, 2); return c.length ? `建議把部分任務改派給負荷較低的 ${c.map(x => `${esc(x.n)}（${x.tOpen.length} 個）`).join('、')}。` : ''; })()}</div>` : ''}
+      <div class="sec">負責的專案（${r.myP.length}）</div>
+      <table class="t">${r.myP.map(p => { const ts = D.tasks.filter(t => t.project_id === p.id); return `<tr><td style="white-space:normal"><b>${esc(p.name)}</b><div>${chips(ts)}</div></td><td class="mono">${p.due_date || ''}</td><td>${badge(p.status === 'done' ? (dd(p.completed_at, p.due_date) > C.grace_days ? ['延遲完成', 'r'] : ['準時完成', 'g']) : PST[p.status] || [p.status, ''])}</td><td class="mono">${ts.filter(t => t.status === 'done').length}/${ts.length}</td></tr>`; }).join('') || '<tr><td class="mut">無</td></tr>'}</table>
+      <div class="sec">手上未完成的任務（${r.tOpen.length}）</div>
+      <table class="t">${r.tOpen.sort((a, b) => String(a.due_date).localeCompare(String(b.due_date))).map(t => `<tr><td style="white-space:normal">${esc(t.title)}<div class="mut" style="font-size:12px">${esc(pn[t.project_id] || '')}</div></td><td class="mono" style="${isOver(t) ? 'color:var(--r)' : ''}">${t.due_date || ''}</td><td>${badge(isOver(t) ? ['逾期', 'r'] : [TST[t.status], t.status === 'review' ? 'y' : ''])}</td></tr>`).join('') || '<tr><td class="mut">無</td></tr>'}</table>
+      <div class="sec">考核紀錄：期間內延遲完成（${lateList.length}）</div>
+      <table class="t">${lateList.map(x => `<tr><td>${x.k}</td><td style="white-space:normal">${esc(x.t)}</td><td class="mono">到期 ${x.due}<br>完成 ${x.done}</td><td><span class="badge r">晚 ${x.d} 天</span></td></tr>`).join('') || '<tr><td class="mut">無延遲 ✓</td></tr>'}</table>
+      <div class="sec">考核紀錄：目前逾期未完成（${overList.length}）</div>
+      <table class="t">${overList.map(x => `<tr><td>${x.k}</td><td style="white-space:normal">${esc(x.t)}</td><td class="mono">到期 ${x.due}</td><td><span class="badge r">已逾 ${x.d} 天</span></td></tr>`).join('') || '<tr><td class="mut">無 ✓</td></tr>'}</table>
+      <p class="mut" style="font-size:12px">期間：${from === '0000' ? '全部' : from + ' 起'}（依完成日）</p>`);
+  }
+
+  function pmSettings() {
+    if (!D.pmset) return ui.toast('請先在 Supabase 執行 projects_v2.sql', true);
+    const d = ui.drawer('負荷與延遲門檻', '', `<table class="t">${D.pmset.map(r => `<tr><td style="white-space:normal">${esc(r.label)}<div class="mut" style="font-size:12px">${esc(r.note || '')}</div></td><td><input class="num" type="number" min="0" data-k="${esc(r.key)}" value="${r.value}" style="width:80px"> ${esc(r.unit || '')}</td></tr>`).join('')}</table>`,
+      '<button class="btn pri" id="ok">儲存</button>');
+    d.querySelector('#ok').onclick = async () => {
+      const ins = [...d.querySelectorAll('input[data-k]')];
+      if (ins.some(i => i.value === '' || +i.value < 0)) return ui.toast('請填 0 以上的數字', true);
+      await ui.guard(async () => { for (const i of ins) await api.update('pm_settings', `key=eq.${encodeURIComponent(i.dataset.k)}`, { value: +i.value, updated_by: localStorage.getItem('ft_handler') || '網站' }); }, '門檻已更新');
+      ui.closeDrawer(); load();
+    };
+  }
   await load();
   return load;
 }
