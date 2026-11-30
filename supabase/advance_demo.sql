@@ -7,6 +7,16 @@ create or replace function advance_demo() returns text
 language plpgsql security definer set search_path = public as $fn$
 declare r record; v_id uuid; d_id uuid; n int := 0; s record;
 begin
+  -- 0) 修正派車時間：trips.dispatched_at 預設 now()，每日重置一次建好整天車趟、或新增欄位時，舊車趟會被填成「建立當下」，
+  --    看起來全部晚派。派車時間不可能晚於車趟建立時間，所以改回建立時間（只看近 2 天，量很小）
+  --    另外每日重置是一次批次建好車趟（同一建立時間 > 3 趟），這些改成正常的出車前 45 分鐘派車
+  update trips t set dispatched_at = case when t.dispatched_at > t.created_at + interval '2 minutes' then t.created_at
+                                         else t.planned_depart_at - interval '45 minutes' end
+   where t.created_at > now() - interval '2 days' and t.status <> 'cancelled'
+     and (t.dispatched_at > t.created_at + interval '2 minutes'
+          or (t.dispatched_at > t.planned_depart_at - interval '45 minutes'
+              and t.created_at in (select created_at from trips where created_at > now() - interval '2 days' group by created_at having count(*) > 3)));
+
   -- 1) 建單 → 釋出（出車前 150 分鐘）
   update orders set status='released' where created_by like 'OP-%' and status='created' and now() > req_depart_at - interval '150 min';
 
@@ -70,9 +80,9 @@ begin
       and not exists (select 1 from exceptions x where x.order_id=o.id) returning order_id, trip_id, description)
   insert into tracking_events(trip_id,order_id,event,note) select trip_id, order_id, 'exception', description from u;
 
-  -- 9) 配送中 → 已送達（ETA −8～+0 分；延誤單 +40）
+  -- 9) 配送中 → 已送達（ETA −8～+0 分；約 8% 延誤 +40，與管理報表歷史的準時配達率約 92% 一致）
   with u as (update orders o set status='delivered' where created_by like 'OP-%' and status='in_transit'
-      and now() > req_arrive_at + make_interval(mins => abs(hashtext(order_no))%9 - 8 + case when abs(hashtext(order_no))%100<18 then 40 else 0 end)
+      and now() > req_arrive_at + make_interval(mins => abs(hashtext(order_no))%9 - 8 + case when abs(hashtext(order_no))%100<8 then 40 else 0 end)
       returning id, customer_id),
     e as (insert into tracking_events(trip_id,order_id,event,is_backfill)
       select t.trip_id, u.id, ev, c.is_fab from u join trip_orders t on t.order_id=u.id join customers c on c.id=u.customer_id
