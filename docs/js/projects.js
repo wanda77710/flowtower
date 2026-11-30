@@ -6,7 +6,7 @@ const PST = { draft: ['草稿', ''], active: ['進行中', 't'], at_risk: ['有�
 const TST = { todo: '待辦', doing: '進行中', review: '待審核', done: '完成', overdue: '逾期' };
 const COLS = ['todo', 'doing', 'review', 'done'];
 const AK = { vehicle_move: '車輛調度', exception_close: '異常結案', task_review: '任務審核', agent_action: 'AI 助理動作' };
-const today = () => new Date().toISOString().slice(0, 10);
+const today = () => new Date(Date.now() + 8 * 36e5).toISOString().slice(0, 10);  // 台灣日期
 const isOver = t => t.status !== 'done' && t.due_date && t.due_date < today();
 const badge = ([t, c]) => `<span class="badge ${c}">${t}</span>`;
 
@@ -187,6 +187,53 @@ export async function render(ui) {
     return Object.entries(m).sort((a, b) => b[1] - a[1]).map(([k, v]) => `<span class="badge" style="margin:1px">${esc(k)} ×${v}</span>`).join('');
   }
 
+  // ---------- 一覽卡片＋到期分布 ----------
+  const BK = [['over', '已逾期', 'var(--r)'], ['w1', '7 天內', 'var(--y)'], ['w2', '8–14 天', '#f3c969'], ['m1', '15–30 天', 'var(--teal)'], ['later', '30 天後', '#b8c4cc']];
+  function bucket(t) { const d = dd(t.due_date || '9999-12-31', today()); return d < 0 ? 'over' : d <= 7 ? 'w1' : d <= 14 ? 'w2' : d <= 30 ? 'm1' : 'later'; }
+  function personCard(r, C) {
+    const pDoneAll = r.myP.filter(p => p.status === 'done').length, tDoneAll = r.myT.filter(t => t.status === 'done').length;
+    const b = Object.fromEntries(BK.map(([k]) => [k, 0])); r.tOpen.forEach(t => { b[bucket(t)]++; });
+    const nxt = r.tOpen.filter(t => t.due_date && t.due_date >= today()).sort((a, c) => a.due_date.localeCompare(c.due_date))[0];
+    const nxtP = r.pOpen.filter(p => p.due_date).sort((a, c) => a.due_date.localeCompare(c.due_date))[0];
+    const pn = Object.fromEntries(D.projects.map(p => [p.id, p.name]));
+    const st = r.why.length ? ['過度集中', 'r'] : r.low ? ['可分擔', 'b'] : ['正常', 'g'];
+    const tot = r.tOpen.length || 1;
+    return `<div class="card pickcard" data-who="${esc(r.n)}" style="cursor:pointer;${r.why.length ? 'border-color:var(--r)' : ''}">
+      <div class="row"><b style="font-size:16px">${esc(r.n)}</b><span style="margin-left:auto">${badge(st)}</span></div>
+      ${r.why.length ? `<div style="font-size:11px;color:var(--r)">超過門檻：${esc(r.why.join('、'))}</div>` : ''}
+      <div class="grid" style="grid-template-columns:1fr 1fr;gap:8px;margin:8px 0">
+        <div style="background:#f6f7f9;border-radius:8px;padding:8px 10px"><div class="mut" style="font-size:11px">專案（負責）</div>
+          <div><b style="font-size:22px;${r.pOpen.length > C.max_projects ? 'color:var(--r)' : ''}">${r.pOpen.length}</b><span class="mut" style="font-size:12px"> 進行中 ／ 共 ${r.myP.length}</span></div>
+          <div class="mut" style="font-size:11px">已結案 ${pDoneAll}${r.pOver.length ? `・<span style="color:var(--r)">逾期 ${r.pOver.length}</span>` : ''}</div></div>
+        <div style="background:#f6f7f9;border-radius:8px;padding:8px 10px"><div class="mut" style="font-size:11px">任務（被指派）</div>
+          <div><b style="font-size:22px;${r.tOpen.length > C.max_tasks ? 'color:var(--r)' : ''}">${r.tOpen.length}</b><span class="mut" style="font-size:12px"> 未完成 ／ 共 ${r.myT.length}</span></div>
+          <div class="mut" style="font-size:11px">已完成 ${tDoneAll}・佔全組 ${r.share}%</div></div>
+      </div>
+      <div class="mut" style="font-size:11px;margin-bottom:3px">未完成任務什麼時候到期</div>
+      <div style="display:flex;height:16px;border-radius:5px;overflow:hidden;background:#eef0f4">${BK.map(([k, t, c]) => b[k] ? `<div title="${t} ${b[k]} 個" style="width:${b[k] / tot * 100}%;background:${c};color:#fff;font-size:10px;text-align:center;line-height:16px;font-weight:700">${b[k]}</div>` : '').join('')}</div>
+      <div class="row" style="flex-wrap:wrap;gap:4px 10px;font-size:11px;margin-top:4px">${BK.map(([k, t, c]) => `<span class="${b[k] ? '' : 'mut'}"><span style="display:inline-block;width:8px;height:8px;border-radius:2px;background:${c}"></span> ${t} <b>${b[k]}</b></span>`).join('')}</div>
+      <div style="font-size:12px;margin-top:8px;line-height:1.6">
+        <div><span class="mut">下一個任務到期</span> ${nxt ? `<b class="mono">${nxt.due_date.slice(5)}</b> ${esc(nxt.title)}<span class="mut">（${esc(pn[nxt.project_id] || '')}）</span>` : '<span class="mut">—</span>'}</div>
+        <div><span class="mut">最近到期專案</span> ${nxtP ? `<b class="mono" style="${nxtP.due_date < today() ? 'color:var(--r)' : ''}">${nxtP.due_date.slice(5)}</b> ${esc(nxtP.name)}` : '<span class="mut">—</span>'}</div></div>
+      <div style="border-top:1px solid var(--line);margin-top:8px;padding-top:8px;display:grid;grid-template-columns:repeat(3,1fr);gap:4px;font-size:11px;text-align:center">
+        <div><div class="mut">任務準時率</div><b class="mono" style="font-size:16px;${rateColor(r.tRate)}">${r.tRate === null ? '—' : r.tRate + '%'}</b><div class="mut">${r.tDone.length} 件完成</div></div>
+        <div><div class="mut">專案準時率</div><b class="mono" style="font-size:16px;${rateColor(r.pRate)}">${r.pRate === null ? '—' : r.pRate + '%'}</b><div class="mut">${r.pDone.length} 個結案</div></div>
+        <div><div class="mut">考核扣分</div><b class="mono" style="font-size:16px;color:${r.penalty ? 'var(--r)' : 'var(--g)'}">${r.penalty}</b><div class="mut">${r.avgLate === null ? '無延遲' : '平均晚 ' + r.avgLate + ' 天'}</div></div>
+      </div></div>`;
+  }
+  function weekGrid(rows) {
+    const mon = d => { const x = new Date(d.slice(0, 10) + 'T00:00:00Z'); x.setUTCDate(x.getUTCDate() - (x.getUTCDay() + 6) % 7); return x.toISOString().slice(0, 10); };
+    const w0 = mon(today()), weeks = [...Array(8)].map((_, i) => { const x = new Date(w0 + 'T00:00:00Z'); x.setUTCDate(x.getUTCDate() + i * 7); return x.toISOString().slice(0, 10); });
+    const cell = (r) => { const c = { over: 0, later: 0 }; weeks.forEach(w => { c[w] = 0; });
+      r.tOpen.forEach(t => { if (!t.due_date) return; if (t.due_date < today()) c.over++; else { const w = mon(t.due_date); if (w in c) c[w]++; else c.later++; } }); return c; };
+    const data = rows.map(r => ({ r, c: cell(r) }));
+    const mx = Math.max(1, ...data.flatMap(x => weeks.map(w => x.c[w])));
+    const td = (n, red) => `<td class="mono" style="text-align:center;${n ? (red ? 'background:#fde4e4;color:#b42328;font-weight:700' : `background:rgba(22,163,148,${0.12 + 0.75 * n / mx});${n / mx > 0.55 ? 'color:#fff;' : ''}font-weight:700`) : 'color:#c4c9d2'}">${n || '·'}</td>`;
+    return `<div class="card" style="padding:0;overflow:auto"><table class="t"><tr><th>同仁</th><th style="text-align:center;color:var(--r)">已逾期</th>${weeks.map((w, i) => `<th style="text-align:center">${i === 0 ? '本週' : w.slice(5).replace('-', '/') + ' 週'}</th>`).join('')}<th style="text-align:center">8 週後</th><th style="text-align:center">合計</th></tr>
+      ${data.map(({ r, c }) => `<tr class="click" data-who="${esc(r.n)}"><td><b>${esc(r.n)}</b>${r.why.length ? ' <span class="badge r">集中</span>' : ''}</td>${td(c.over, true)}${weeks.map(w => td(c[w])).join('')}${td(c.later)}<td class="mono" style="text-align:center"><b>${r.tOpen.length}</b></td></tr>`).join('')}
+      <tr><td class="mut">全組</td>${td(data.reduce((a, x) => a + x.c.over, 0), true)}${weeks.map(w => `<td class="mono mut" style="text-align:center">${data.reduce((a, x) => a + x.c[w], 0)}</td>`).join('')}<td class="mono mut" style="text-align:center">${data.reduce((a, x) => a + x.c.later, 0)}</td><td></td></tr></table></div>`;
+  }
+
   function loadPane(pane) {
     const { rows, C, avgOpen, from } = people();
     const { P: SP, T: ST } = scoped();
@@ -210,8 +257,7 @@ export async function render(ui) {
         <div class="seg" id="lpsc">${[['all', '全部專案'], ['open', '未完成專案']].map(([k, t]) => `<button data-k="${k}" class="${LP.scope === k ? 'on' : ''}">${t}</button>`).join('')}</div>
         <span class="mut" style="font-size:12px;margin-left:8px">KPI 期間（看完成日）</span>
         <div class="seg" id="lpd">${[[90, '近 90 天'], [180, '近 180 天'], [0, '全部']].map(([d, t]) => `<button data-d="${d}" class="${LP.days === d ? 'on' : ''}">${t}</button>`).join('')}</div>
-        <span class="mut" style="font-size:12px;margin-left:auto">過度集中：專案 &gt; ${C.max_projects}・任務 &gt; ${C.max_tasks}・佔比 &gt; ${C.max_share}%｜延遲：完成日晚於到期日 ${C.grace_days ? C.grace_days + ' 天以上' : ''}</span>
-        <button class="btn" id="lps">⚙ 門檻</button>
+        <button class="btn" id="lps" style="margin-left:auto">⚙ 門檻</button>
       </div>
       <div class="kpis">
         <div class="kpi"><span>⚠ 負荷過度集中</span><b style="color:${over.length ? 'var(--r)' : 'var(--g)'}">${over.length} 人</b><span>${esc(over.map(r => r.n).join('、')) || '無'}</span></div>
@@ -221,7 +267,13 @@ export async function render(ui) {
         <div class="kpi"><span>人均未完成任務</span><b>${Math.round(avgOpen * 10) / 10}</b><span>上限 ${C.max_tasks}</span></div>
       </div>
 
-      <div class="sec">同仁負荷與考核 KPI（點同仁看明細）</div>
+      <div class="card" style="font-size:12px;background:#f6f7f9;margin-bottom:4px"><b>過度集中怎麼判斷</b>：以下任一成立就標紅 —
+        ① 同時負責進行中專案 &gt; ${C.max_projects} 個　② 未完成任務 &gt; ${C.max_tasks} 個　③ 未完成任務佔全組 &gt; ${C.max_share}%。<b>可分擔</b>：沒有逾期、且未完成任務不到人均（${Math.round(avgOpen * 10) / 10}）一半。<b>延遲</b>：完成日晚於到期日${C.grace_days ? ' ' + C.grace_days + ' 天以上' : ''}。<b>考核扣分</b>：期間內延遲完成的專案＋任務，加上目前逾期未完成的專案＋任務。</div>
+      <div class="sec">每位同仁一覽（點卡片看明細）</div>
+      <div class="grid" style="grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:12px">${rows.map(r => personCard(r, C)).join('')}</div>
+      <div class="sec">未來 8 週任務到期分布（每格 = 當週到期的未完成任務數，顏色越深越多）</div>
+      ${weekGrid(rows)}
+      <details style="margin-top:16px"><summary class="sec" style="cursor:pointer;margin:0">詳細數據表（全部欄位）</summary>
       <div class="card" style="padding:0;overflow:auto"><table class="t">
         <tr><th>同仁</th><th>負荷判斷</th><th>負責進行中專案</th><th style="min-width:220px">未完成任務（紅＝逾期）</th><th>佔全組</th><th>專案準時率</th><th>任務準時率</th><th>平均延遲天數</th><th>考核扣分項</th></tr>
         ${rows.map(r => `<tr class="click" data-who="${esc(r.n)}">
@@ -239,7 +291,7 @@ export async function render(ui) {
           <td class="mono">${r.avgLate === null ? '<span class="mut">—</span>' : r.avgLate + ' 天'}</td>
           <td style="white-space:normal;min-width:150px">${r.penalty ? `<span class="badge r">${r.penalty}</span><div class="mut" style="font-size:11px">延遲完成 ${r.pLate.length + r.tLate.length}・逾期中 ${r.pOver.length + r.tOver.length}</div>` : '<span class="badge g">0</span>'}</td></tr>`).join('')}
       </table></div>
-      <p class="mut" style="font-size:12px;margin-top:6px">準時率只算期間內「已完成」的專案（專案負責人）與任務（任務負責人）；括號為完成數。考核扣分項 = 期間內延遲完成的專案＋任務，加上目前已逾期還沒完成的專案＋任務。</p>
+      <p class="mut" style="font-size:12px;margin-top:6px">準時率只算期間內「已完成」的專案（專案負責人）與任務（任務負責人）；括號為完成數。考核扣分項 = 期間內延遲完成的專案＋任務，加上目前已逾期還沒完成的專案＋任務。</p></details>
 
       <div class="sec">專案追蹤（依專案與專案負責人）</div>
       <div class="row" style="flex-wrap:wrap;gap:8px;margin-bottom:8px">
